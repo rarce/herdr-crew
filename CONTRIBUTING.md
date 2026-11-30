@@ -15,13 +15,16 @@ small, focused changes with tests are the easiest to review and merge.
   lists ideas that are postponed on purpose, each with the event that would justify it.
   Changes that touch herdr sessions, worktrees or plugin startup need the most care.
 
-Out of scope for now: Windows support, task orchestration or messaging between sessions,
-and anything that edits a user's agent configuration beyond the documented Codex hook.
+Out of scope for now: Windows support, autonomous task orchestration beyond the documented
+handoff and `send` routes, and anything that edits a user's agent configuration outside
+the explicit opt-in install commands (`codex-install`, `pi-install`, `agy-install`,
+`app-install`).
 
 ## Setting up
 
-You need Rust stable with `cargo`, and `git`. herdr 0.9.1 or newer (0.9.3 for Codex roles)
-is only needed to try the plugin by hand or to run the real-herdr integration test.
+You need Rust 1.89+ (stable) with `cargo`, and `git`. herdr 0.9.1 or newer (0.9.3 for
+Codex and `pi` roles, 0.9.5 for `agy`) is only needed to try the plugin by hand or to run
+the real-herdr integration test.
 
 ```sh
 git clone https://github.com/rarce/herdr-crew
@@ -43,10 +46,15 @@ Run `sh scripts/build.sh` again after each change; `plugin link` does not build.
 ## Project layout
 
 - `src/main.rs` parses arguments and dispatches commands.
-- `config.rs`, `plan.rs`, `herdr.rs`, `git.rs`, `prompt.rs` and `files.rs` handle the
-  configuration, session planning, herdr calls, worktrees, prompts and safe file writes.
-  `src/codex/` holds the Codex hook and recovery.
-- `src/board/` contains the status model, its JSON Schema, rendering and terminal UI.
+- `config.rs`, `plan.rs`, `herdr.rs`, `hc.rs`, `git.rs`, `prompt.rs`, `send.rs` and
+  `files.rs` handle the configuration, session planning, herdr / herdr-core calls,
+  worktrees, prompts, peer messaging and safe file writes.
+- `agent.rs`, `src/codex/`, `pi.rs`, `agy.rs` and `app.rs` implement agent options,
+  hooks, extensions, recovery and the Herdr app mod.
+- `memory.rs` and `mcp.rs` implement out-of-repo operational wiki memory and the stdio
+  MCP server.
+- `src/board/` contains the status model, its JSON Schema, rendering and terminal UI;
+  `src/tui/` contains the interactive setup wizard and configuration editor.
 - `tests/` holds integration tests, `tests/fixtures/` sample data and `tests/snapshots/`
   the expected board output.
 
@@ -55,7 +63,8 @@ behavior can be tested without herdr.
 
 ## Checks
 
-CI runs these on Linux and macOS; run them before opening a pull request:
+CI runs these on Linux and macOS (plus an MSRV `cargo check` job on Rust 1.89.0); run
+them before opening a pull request:
 
 ```sh
 cargo fmt --check
@@ -64,6 +73,10 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 sh scripts/build.sh
 ```
+
+`Dependency audit` also runs `cargo audit --deny warnings` and
+`cargo deny check licenses bans sources` against `deny.toml` on dependency changes and
+weekly.
 
 `cargo test` includes `tests/execution.rs`, which drives the real CLI against a stateful
 herdr simulator, real Git repositories and a local remote. It needs no herdr, agents or

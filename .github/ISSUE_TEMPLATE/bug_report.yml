@@ -34,9 +34,11 @@ body:
     attributes:
       label: Agents in the crew
       options:
-        - Claude Code only
-        - Codex only
-        - Claude Code and Codex
+        - Claude Code
+        - Codex
+        - pi
+        - Antigravity CLI (agy)
+        - Mixed (multiple agents)
     validations:
       required: true
 
@@ -57,6 +59,7 @@ body:
         - herdr plugin install --ref <tag>
         - herdr plugin link from a checkout
         - Binary run directly from a checkout
+        - Herdr app mod (herdr-core / app-install)
     validations:
       required: true
 
@@ -64,13 +67,16 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: Paste the output of these commands. Skip the agents your crew does not use.
+      description: Paste the output of these commands. Skip the agents or host you do not use.
       render: text
       placeholder: |
         $ herdr-crew --version
         $ herdr --version
+        $ hc --version
         $ claude --version
         $ codex --version
+        $ pi --version
+        $ agy --version
         $ git --version
     validations:
       required: true
