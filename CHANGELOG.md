@@ -10,6 +10,25 @@ change between minor versions.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-11-30
+
+### Changed
+
+- Declared minimum supported Rust version (`rust-version = "1.89"`) in `Cargo.toml`, verified
+  in CI alongside `cargo-deny` license, ban, and source checks (`deny.toml`).
+- Updated `toml_edit` in `Cargo.lock` from `0.25.15+spec-1.1.0` to `0.25.17+spec-1.1.0`.
+- Updated `SECURITY.md`, `CONTRIBUTING.md`, `README.md`, and issue/PR templates for `0.16`
+  (including `pi`, `agy`, `herdr-core`, and operational wiki memory), and added
+  `CODE_OF_CONDUCT.md`.
+
+### Fixed
+
+- Hardened GitHub Actions workflows with commit-SHA pinning, explicit read-only
+  `permissions`, `persist-credentials: false`, build caching, PR concurrency cancellation,
+  timeouts, and a `v*` release verification workflow.
+- Upgraded the real-Herdr integration workflow to `herdr 0.9.5` and stabilized the real Codex
+  integration harnesses on `herdr 0.9.5` and Linux.
+
 ## [0.16.0] - 2026-11-27
 
 ### Added
@@ -503,7 +522,8 @@ herdr workspace from a versioned `.herdr/crew.toml`, with optional Git worktrees
 extra instances, a startup hook that brings a project up from plain `herdr` and repairs
 it on restore, and a terminal status board fed by `.herdr/status.json`.
 
-[Unreleased]: https://github.com/rarce/herdr-crew/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/rarce/herdr-crew/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/rarce/herdr-crew/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/rarce/herdr-crew/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/rarce/herdr-crew/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/rarce/herdr-crew/compare/v0.14.1...v0.14.2
