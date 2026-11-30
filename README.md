@@ -1,5 +1,10 @@
 # herdr-crew
 
+[![CI](https://github.com/rarce/herdr-crew/actions/workflows/ci.yml/badge.svg)](https://github.com/rarce/herdr-crew/actions/workflows/ci.yml)
+[![Dependency audit](https://github.com/rarce/herdr-crew/actions/workflows/audit.yml/badge.svg)](https://github.com/rarce/herdr-crew/actions/workflows/audit.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/rarce/herdr-crew)](https://github.com/rarce/herdr-crew/releases)
+
 **Bring up a team of Claude Code, Codex, pi and agy sessions, one per role, from a file you keep in the repository.**
 
 herdr-crew is a [herdr](https://herdr.dev/) plugin. You describe the project's roles once in `.herdr/crew.toml`: their prompts, whether each works in its own git worktree, and which one coordinates. After that, `cd repo && herdr` opens the project's workspace with a tab per role running its selected coding agent, plus a tab with a live status board.
@@ -17,7 +22,7 @@ See [the end-to-end demo](docs/demo.md) for one task going from assignment to re
 ## Requirements
 
 - herdr 0.9.1 or later, on macOS or Linux
-- Rust (stable) with `cargo`: herdr builds the plugin from source when it installs it
+- Rust 1.89+ (stable) with `cargo`: herdr builds the plugin from source when it installs it
 - `git` and the selected agents (`claude`, `codex`, `pi`, `agy`, or a mix) on the `PATH`
 - Codex roles require herdr 0.9.3+, Codex CLI 0.160.1+ (0.163.0+ for native message queues), the public crew launcher, and the trusted crew hook described below
 - pi roles require herdr 0.9.3+, the crew pi extension (`herdr-crew pi-install`) and herdr's pi integration; they need pi 1.1.0 or newer (`@earendil-works/pi-coding-agent`), whose extension context herdr's pi integration needs to track and resume sessions, and are tested with herdr 0.9.3 and pi 1.1.0

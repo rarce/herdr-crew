@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest a new capability or workflow improvement for herdr-crew.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement. Before proposing larger changes, please check [docs/design.md](https://github.com/rarce/herdr-crew/blob/main/docs/design.md) (including the **Deferred** table at its end) and [CONTRIBUTING.md](https://github.com/rarce/herdr-crew/blob/main/CONTRIBUTING.md).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should herdr-crew behave (commands, config, board, or host behavior)?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Agents / host affected
+      options:
+        - All
+        - Claude Code
+        - Codex
+        - pi
+        - Antigravity CLI (agy)
+        - herdr-core / Herdr app
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you considered.
