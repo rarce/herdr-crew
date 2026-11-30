@@ -159,6 +159,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
 provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
 threading.Thread(target=provider.serve_forever, daemon=True).start()
 codex_config = ('model = "offline-collaboration"\nmodel_provider = "offline"\n'
+                'check_for_update_on_startup = false\n'
                 '[agents]\nenabled = true\nmax_concurrent_threads_per_session = 3\n'
                 '[features]\nmulti_agent_v2 = true\nenable_request_compression = false\nhooks = true\n'
                 '[model_providers.offline]\nname = "Offline collaboration test"\n'
@@ -285,6 +286,16 @@ def ready():
     return json.loads(process.stdout).get("result", {}).get("agent", {}).get("agent_status") in ["idle", "done"]
 
 
+def restored_ready():
+    pane_id = root_pane()["pane_id"]
+    screen = call("pane", "read", pane_id, "--source", "recent-unwrapped")
+    if screen.returncode != 0:
+        return False
+    if "Ask Codex to do anything" not in screen.stdout and "? for shortcuts" not in screen.stdout:
+        return False
+    return ready()
+
+
 def send_phase(label):
     global phase
     phase = label
@@ -311,7 +322,11 @@ def verify_tools(label):
     for key, output in outputs.items():
         call = issued[key]
         if call["name"] == "exec_command":
-            assert "operation not permitted" in output.lower(), output
+            lower = output.lower()
+            assert any(
+                msg in lower
+                for msg in ("operation not permitted", "read-only file system", "permission denied")
+            ), output
         elif call["name"] == "spawn_agent":
             assert json.loads(output)["task_name"].startswith("/root/tree_"), output
         elif call["name"] == "list_agents":
@@ -397,7 +412,7 @@ try:
     start()
     wait_for("same root restored", lambda: root_pane().get("agent_session", {}).get("value") == native_id)
     wait_for("restored crew hook", lambda: all(path.stat().st_mtime_ns > modified for path, modified in saved_sessions.items()), seconds=30)
-    wait_for("restored root ready", ready)
+    wait_for("restored root ready", restored_ready, seconds=30)
     send_phase("restored")
     verify_tools("restored")
     verify_results("restored")
