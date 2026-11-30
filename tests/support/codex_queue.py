@@ -86,6 +86,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
 provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
 threading.Thread(target=provider.serve_forever, daemon=True).start()
 codex_config = ('model = "offline-queue"\nmodel_provider = "offline"\n'
+                'check_for_update_on_startup = false\n'
                 '[features]\nenable_request_compression = false\nhooks = true\n'
                 '[model_providers.offline]\nname = "Offline queue test"\n'
                 'base_url = "http://127.0.0.1:' + str(provider.server_port) + '"\n'
@@ -238,6 +239,28 @@ def agents_ready():
     return True
 
 
+def pane_shows_prompt(pane_id):
+    screen = call("pane", "read", pane_id, "--source", "recent-unwrapped")
+    if screen.returncode != 0:
+        return False
+    return "Ask Codex to do anything" in screen.stdout or "? for shortcuts" in screen.stdout
+
+
+def restored_agents_ready():
+    current = panes()
+    for role in ["lead", "dev"]:
+        pane_id = current[role]["pane_id"]
+        if not pane_shows_prompt(pane_id):
+            return False
+        process = call("agent", "get", pane_id)
+        if process.returncode != 0:
+            return False
+        agent = json.loads(process.stdout).get("result", {}).get("agent", {})
+        if agent.get("agent_status") not in ["idle", "done"]:
+            return False
+    return True
+
+
 try:
     version = subprocess.run([codex, "--version"], env=env, cwd=repo, capture_output=True, text=True, timeout=10)
     match = re.search(r"codex-cli (\d+)\.(\d+)\.(\d+)", version.stdout)
@@ -301,7 +324,7 @@ try:
     # Herdr initially exposes persisted agent metadata before it launches the restore helpers.
     # Wait for both actual SessionStart hooks, not a cached idle status from the old process.
     wait_for("both restored role hooks", lambda: all(path.stat().st_mtime_ns > modified for path, modified in saved_sessions.items()))
-    wait_for("restored interactive agents", agents_ready)
+    wait_for("restored interactive agents", restored_agents_ready, seconds=30)
     restored_peers = json.loads(run_crew("codex-peers"))
     assert {item["role"]: item["threadId"] for item in restored_peers["peers"]} == ids
     send("lead", "dev", "PROBE_AFTER_RESTORE")

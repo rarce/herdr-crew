@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   integration:
     strategy:
@@ -17,7 +21,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      HERDR_VERSION: 0.9.3
+      HERDR_VERSION: 0.9.5
       CODEX_VERSION: 0.163.0
       CREW_REAL_HERDR: '1'
       CREW_REAL_CODEX: '1'
@@ -28,6 +32,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
@@ -43,20 +48,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Digests from https://github.com/herdrdev/herdr/releases/expanded_assets/v0.9.3
+          # Digests from https://github.com/herdrdev/herdr/releases/expanded_assets/v0.9.5
           case "$(uname -s)-$(uname -m)" in
             Linux-x86_64)
               asset=herdr-linux-x86_64
-              digest=18a8dc65f1c2fa485884344356dea1cfd911c6f06cf46fa78e193f4087f4dba7 ;;
+              digest=14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d ;;
             Linux-aarch64)
               asset=herdr-linux-aarch64
-              digest=4de7aa3e25678812e92960de64f7c2aaa1bca1f0f80a3c5e559837e231e1f5c0 ;;
+              digest=17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c ;;
             Darwin-arm64)
               asset=herdr-macos-aarch64
-              digest=5173a3e0ae42d5d1ab7ebfa5d5e6329f7c3d23f8e1a3677c7ce3231da2884157 ;;
+              digest=fb77c2232a05a8035421382c894392f4174e4e38a18e48af3dd0290157c3a7e2 ;;
             Darwin-x86_64)
               asset=herdr-macos-x86_64
-              digest=db62d548ff3e832b087a96b1894a08d26be3905f1830309cd556783f215d4054 ;;
+              digest=5fb0a908ec7f6745e3e245738b06bfad56c46391c391ab3c0955fbead01f1369 ;;
             *) echo 'Unsupported runner platform' >&2; exit 1 ;;
           esac
           tools="$RUNNER_TEMP/herdr-tools"

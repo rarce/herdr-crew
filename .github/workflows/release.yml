@@ -1,0 +1,66 @@
+name: Release verification
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Cargo.toml, herdr-plugin.toml, CHANGELOG.md, and tag match
+        run: |
+          python3 - <<'PY'
+          import os
+          import tomllib
+
+          cargo_version = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
+          plugin_version = tomllib.load(open("herdr-plugin.toml", "rb"))["version"]
+          assert cargo_version == plugin_version, (
+              f"Cargo.toml ({cargo_version}) != herdr-plugin.toml ({plugin_version})"
+          )
+
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              ref_name = os.environ.get("GITHUB_REF_NAME", "")
+              expected_tag = f"v{cargo_version}"
+              assert ref_name == expected_tag, (
+                  f"Tag {ref_name!r} does not match manifest version {expected_tag!r}"
+              )
+              changelog = open("CHANGELOG.md", "r", encoding="utf-8").read()
+              heading = f"## [{cargo_version}] - "
+              assert heading in changelog, (
+                  f"CHANGELOG.md is missing release heading {heading!r}"
+              )
+
+          print(f"Metadata verified for version {cargo_version}")
+          PY
+
+  verify-build:
+    needs: verify-metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
+      - run: sh scripts/build.sh
