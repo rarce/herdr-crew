@@ -18,10 +18,10 @@ advisory unless you prefer otherwise.
 Only the latest release receives security fixes. herdr-crew is experimental (0.x), so a
 fix ships as a new release rather than a backport.
 
-| Version | Supported |
-| ------- | --------- |
-| 0.4.x   | Yes       |
-| < 0.4   | No        |
+| Version        | Supported |
+| -------------- | --------- |
+| Latest release | Yes       |
+| Older releases | No        |
 
 ## Dependencies
 
@@ -34,36 +34,47 @@ fixed in a new release.
 
 These are the boundaries a report would most likely cross:
 
-- **Files.** It writes only inside the project: `.herdr/` (board, schema, prompts, Codex
+- **Files.** Inside the project, it writes only `.herdr/` (board, schema, prompts, Codex
   snapshots and bindings), `.gitignore` during `init`, Git worktrees under
-  `worktrees.dir`, and the project lock `herdr-crew.lock` in the repository's Git
-  directory. Outside the project it writes the public launcher (`~/.local/bin` or
-  `CREW_BIN_DIR`) and, only through `codex-install`, one entry in
-  `$CODEX_HOME/hooks.json`. Paths that leave the project, absolute paths and symlinked
-  destinations are rejected.
-- **Processes.** It runs `git`, `herdr` and the configured agent CLIs, and starts agents
-  through herdr with the role prompts from `crew.toml`.
-- **Sessions.** It acts only on the herdr workspace whose label and panes belong to the
-  project, and stops on collisions.
+  `worktrees.dir`, and in the repository's common Git directory, the project lock
+  `herdr-crew.lock` and (in wiki memory mode) `herdr-crew-memory-dir`. Outside the project,
+  it writes the public launcher (`~/.local/bin` or `CREW_BIN_DIR`), out-of-repo
+  operational memory under `$XDG_DATA_HOME/herdr-crew/memory/` (default
+  `~/.local/share/herdr-crew/memory/`, or `CREW_MEMORY_DIR` before pinning) when
+  `[memory] mode = "wiki"` is enabled, private per-user one-shot `agy` launch bindings
+  under `~/.herdr-crew-agy/` (`0700`), and—only through explicit install commands—one
+  `SessionStart` entry in `$CODEX_HOME/hooks.json` (`codex-install`),
+  `$PI_CODING_AGENT_DIR/extensions/herdr-crew.ts` (`pi-install`), the `"herdr-crew"`
+  entry in `~/.gemini/config/hooks.json` (`agy-install`), and
+  `$HERDR_APP_HOME/mods/herdr-crew/` (`app-install`). Paths that leave the project,
+  absolute paths and symlinked destinations are rejected, and wiki memory refuses
+  directories belonging to another checkout or not created by `herdr-crew`.
+- **Processes.** It runs `git`, `herdr` (or `hc` / `herdr-app` on herdr-core), and the
+  configured agent CLIs (`claude`, `codex`, `pi`, `agy`), starting agents with the role
+  prompts from `crew.toml`.
+- **Sessions.** It acts only on the herdr workspace (or herdr-core space and terminals)
+  whose label and panes belong to the project, and stops on collisions.
 
-Examples of vulnerabilities: a write, deletion or worktree outside those locations; a
-command or argument injected from `crew.toml`, the board or a branch name; acting on
-another project's workspace; or the Codex hook leaking or replacing configuration it does
-not own.
+Examples of vulnerabilities: a write, deletion or worktree outside those locations; wiki
+memory escaping its pinned directory; a command or argument injected from `crew.toml`,
+the board, operational memory or a branch name; acting on another project's workspace; or
+the installed hooks, extension or app mod (`codex-install`, `pi-install`, `agy-install`,
+`app-install`) leaking or replacing configuration they do not own.
 
 ## Treat `crew.toml` like code
 
-A `crew.toml` decides which agents run, with which prompts, and, for Codex, with which
-`sandbox`, `approval_policy` and `additional_dirs`. A repository can set
-`sandbox = "danger-full-access"` with `approval_policy = "never"`. Read a project's
+A `crew.toml` decides which agents run (`claude`, `codex`, `pi`, `agy`), with which
+prompts, which operational memory mode is used, and each agent's sandbox, approval and
+directory options (for example Codex `sandbox = "danger-full-access"` with
+`approval_policy = "never"`, or `agy` `mode` and `additional_dirs`). Read a project's
 `.herdr/crew.toml` before running `herdr-crew up` in a repository you did not write, just
 as you would read its build scripts. That herdr-crew honors such a configuration is
 documented behavior, not a vulnerability.
 
 ## Out of scope
 
-- Vulnerabilities in herdr, Claude Code, Codex or Git themselves: report them to those
-  projects.
+- Vulnerabilities in `herdr`, `herdr-core`/`herdr-app`, Claude Code, Codex, `pi`,
+  Antigravity CLI (`agy`), or Git themselves: report them to those projects.
 - What an agent does with the prompts and permissions its configuration gives it,
   including prompt injection through repository content.
 - Attacks that require control of your user account, shell startup files or `PATH`.
