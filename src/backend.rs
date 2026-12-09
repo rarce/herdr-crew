@@ -154,6 +154,12 @@ pub trait Backend {
         false
     }
 
+    /// The conversation recorded on `pane` once its agent started: the agent kind and what
+    /// resumes it, for `sessions::record`. Only a host that resumes agents knows it.
+    fn recorded_session(&self, _pane: &str) -> Option<(String, String)> {
+        None
+    }
+
     /// Whether `focus_and_attach` would take over this terminal.
     fn will_attach(&self, attach: bool) -> bool;
 

@@ -512,9 +512,14 @@ fn validate_live(snapshot: &Snapshot, context: &Context, cwd: &Path) -> Result<(
     git::verify_checkout(&snapshot.root, cwd)?;
     if context.on_core() {
         let t = crate::hc::Hc::from_env().get(&context.pane)?;
-        if context.workspace != crate::hc::space_id(&snapshot.root)
-            || t["labels"]["herdr.space"] != context.workspace.as_str()
-        {
+        // The crew may live in any space: its terminals carry the project id. A crew made
+        // before that label lives in the space named after the project.
+        let project = crate::hc::project_id(&snapshot.root);
+        let ours = match t["labels"]["crew.project"].as_str() {
+            Some(p) => p == project,
+            None => context.workspace == project,
+        };
+        if !ours || t["labels"]["herdr.space"] != context.workspace.as_str() {
             return Err("crew space belongs to another project".into());
         }
         if t["labels"]["herdr.tab"] != context.tab.as_str() {
@@ -674,6 +679,9 @@ fn process_hook(input: HookInput) -> Result<Option<String>, String> {
         crate::hc::Hc::from_env()
             .set_label(&context.pane, "crew.session", &snapshot.token)
             .map_err(|e| format!("cannot record the Codex session for recovery: {e}"))?;
+        // Kept beyond the terminal too, so that `up` resumes it after the tab is gone. Best
+        // effort: the terminal's label still serves while it lives.
+        let _ = crate::sessions::record(&root, &snapshot.name, "codex", &snapshot.token);
         return Ok(Some(snapshot.prompt));
     }
     // Keep native identity and crew recovery in separate report sequences. The native hook

@@ -17,7 +17,7 @@ use crate::backend::{
 };
 use crate::config::Config;
 use crate::plan::{Foreground, HerdrState, PaneRef, Plan, Step, WorkspaceRef, find_workspace};
-use crate::{codex, files, git};
+use crate::{codex, files, git, sessions};
 
 /// A failed call: herdr's `.error.code` and `.error.message`, or the failure to run it.
 #[derive(Debug, Clone)]
@@ -614,9 +614,16 @@ pub fn execute(
                 agent: AgentOptions::Pi(_),
                 ..
             } => pi_roles.push(name.as_str()),
+            // A resume in a new tab starts a new conversation when it fails.
             Step::StartAgent {
                 name,
                 agent: AgentOptions::Codex(options),
+                ..
+            }
+            | Step::ResumeAgent {
+                name,
+                agent: AgentOptions::Codex(options),
+                pane: PaneRef::OfTab(_),
                 ..
             } => codex_roles.push((name.as_str(), options)),
             Step::StartAgent {
@@ -644,6 +651,12 @@ pub fn execute(
         Step::StartAgent {
             name,
             agent: AgentOptions::Agy(_),
+            ..
+        }
+        | Step::ResumeAgent {
+            name,
+            agent: AgentOptions::Agy(_),
+            pane: PaneRef::OfTab(_),
             ..
         } => Some(name.as_str()),
         _ => None,
@@ -722,6 +735,59 @@ pub fn execute(
             codex::pane_environment()
         } else {
             Ok(Vec::new())
+        }
+    };
+    // Starts the role's agent with a new conversation in `pane`.
+    let start_new = |name: &str,
+                     pane: &str,
+                     agent: &AgentOptions,
+                     prompt: &Path,
+                     message: Option<&str>|
+     -> Result<Started, String> {
+        if let AgentOptions::Codex(options) = agent {
+            let context = herdr.codex_context(pane)?;
+            codex::prepare(context, c, name, prompt_of(name)?, options)?;
+        }
+        let native = agent_args(c, name, prompt, agent)?;
+        let request = AgentStart {
+            name,
+            pane,
+            kind: agent.kind(),
+            args: &native,
+            message,
+            resume: None,
+        };
+        if matches!(agent, AgentOptions::Agy(_)) {
+            let key = herdr.pane_key(pane)?;
+            crate::agy::launch(
+                &c.root,
+                name,
+                &key,
+                prompt_of(name)?,
+                message.is_some(),
+                || herdr.start_agent(&request),
+            )
+        } else {
+            herdr.start_agent(&request)
+        }
+    };
+    let announce = |out: &mut Output, name: &str, pane: &str, started: Started| match started {
+        Started::Ready => out.step(&format!("{name} in {pane}")),
+        Started::Waiting | Started::NewConversation { .. } | Started::NotResumed => out.warn(
+            herdr,
+            &format!("{name} in {pane} is waiting for an answer at startup; check that tab"),
+        ),
+    };
+    // Keeps the conversation the host recorded on the pane beyond its terminal, so that a later
+    // `up` resumes it even when the tab is gone. agy and Codex record theirs from their hooks.
+    let remember = |out: &mut Output, name: &str, pane: &str| {
+        if let Some((kind, session)) = herdr.recorded_session(pane)
+            && let Err(e) = sessions::record(&c.root, name, &kind, &session)
+        {
+            out.warn(
+                herdr,
+                &format!("could not keep the session of {name} for a later resume: {e}"),
+            );
         }
     };
     for step in &plan.steps {
@@ -812,43 +878,9 @@ pub fn execute(
                 agent,
             } => {
                 let pane = pane_of(pane, &panes)?;
-                if let AgentOptions::Codex(options) = agent {
-                    let context = herdr.codex_context(&pane)?;
-                    codex::prepare(context, c, name, prompt_of(name)?, options)?;
-                }
-                let native = agent_args(c, name, prompt, agent)?;
-                let request = AgentStart {
-                    name,
-                    pane: &pane,
-                    kind: agent.kind(),
-                    args: &native,
-                    message: message.as_deref(),
-                    resume: None,
-                };
-                let started = if matches!(agent, AgentOptions::Agy(_)) {
-                    let key = herdr.pane_key(&pane)?;
-                    crate::agy::launch(
-                        &c.root,
-                        name,
-                        &key,
-                        prompt_of(name)?,
-                        message.is_some(),
-                        || herdr.start_agent(&request),
-                    )?
-                } else {
-                    herdr.start_agent(&request)?
-                };
-                match started {
-                    Started::Ready => out.step(&format!("{name} in {pane}")),
-                    Started::Waiting | Started::NewConversation { .. } | Started::NotResumed => {
-                        out.warn(
-                            herdr,
-                            &format!(
-                                "{name} in {pane} is waiting for an answer at startup; check that tab"
-                            ),
-                        )
-                    }
-                }
+                let started = start_new(name, &pane, agent, prompt, message.as_deref())?;
+                announce(out, name, &pane, started);
+                remember(out, name, &pane);
             }
             Step::ResumeAgent {
                 agent,
@@ -857,16 +889,25 @@ pub fn execute(
                 prompt,
                 session,
             } => {
+                let created = matches!(pane, PaneRef::OfTab(_));
+                let pane = pane_of(pane, &panes)?;
                 let native = agent_args(c, name, prompt, agent)?;
                 let request = AgentStart {
                     name,
-                    pane,
+                    pane: &pane,
                     kind: agent.kind(),
                     args: &native,
                     message: None,
                     resume: Some(session),
                 };
-                match herdr.start_agent(&request)? {
+                let started = herdr.start_agent(&request)?;
+                if started == Started::NotResumed {
+                    // Retrying it would fail every later `up` the same way.
+                    let _ = sessions::forget(&c.root, name);
+                } else {
+                    remember(out, name, &pane);
+                }
+                match started {
                     Started::Ready => out.step(&format!("{name} resumed in {pane}")),
                     Started::Waiting => out.warn(
                         herdr,
@@ -874,6 +915,20 @@ pub fn execute(
                             "{name} resumed in {pane} but waits for an answer; check that tab"
                         ),
                     ),
+                    // The tab was made for this resume: give it its role anew.
+                    Started::NotResumed if created => {
+                        out.warn(
+                            herdr,
+                            &format!(
+                                "{name}: could not resume session {session} in {pane}; starting \
+                                 a new conversation there"
+                            ),
+                        );
+                        let started =
+                            start_new(name, &pane, agent, prompt, c.start_message(name))?;
+                        announce(out, name, &pane, started);
+                        remember(out, name, &pane);
+                    }
                     Started::NotResumed => out.warn(
                         herdr,
                         &format!(

@@ -14,15 +14,20 @@ import { exec, focused, panes, spaces, theme, props, closeOverlay, checking } fr
 // The herdr-crew that installed this mod (`app-install` writes its path here).
 const CREW = "herdr-crew";
 
-// The crew runs on herdr-core, whatever the environment of this window.
-const crew = (args, cwd, timeout) =>
-  exec("env", ["CREW_HOST=herdr-core", CREW, ...args], { cwd, timeout });
+// The crew runs on herdr-core, whatever the environment of this window. A new crew joins the
+// focused space (`CREW_HC_SPACE`); one that exists stays where it is.
+const crew = (args, cwd, timeout, space) =>
+  exec("env", ["CREW_HOST=herdr-core", ...(space ? [`CREW_HC_SPACE=${space}`] : []), CREW, ...args], {
+    cwd,
+    timeout,
+  });
 
 export default class Crew extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.folder = this.where();
+    this.space = focused()?.space ?? null;
     this.plan = null; // the dry run's output
     this.output = null; // the last `up`'s output
     this.failed = false;
@@ -52,7 +57,7 @@ export default class Crew extends View {
   preview(cx) {
     if (!this.folder) return;
     cx.spawn(async (cx) => {
-      const r = await crew(["up", "--dry-run"], this.folder, 30000).catch((e) => ({
+      const r = await crew(["up", "--dry-run"], this.folder, 30000, this.space).catch((e) => ({
         code: 127,
         stdout: "",
         stderr: `${e}`,
@@ -69,7 +74,7 @@ export default class Crew extends View {
     this.output = null;
     cx.notify();
     cx.spawn(async (cx) => {
-      const r = await crew(["up", "--no-attach"], this.folder, 600000).catch((e) => ({
+      const r = await crew(["up", "--no-attach"], this.folder, 600000, this.space).catch((e) => ({
         code: 127,
         stdout: "",
         stderr: `${e}`,

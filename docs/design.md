@@ -222,7 +222,7 @@ The manifest declares only macOS and Linux. Artifact preparation uses a POSIX sh
 
 - `init [--preset solo|review|parallel|research] [--name NAME] [--agent claude|codex|pi] [--models inherit|economy|balanced|quality] [--base REMOTE/BRANCH] [--shared-checkout] [--no-ignore] [--memory json|wiki] [--no-tui] [--yes] [--dry-run]`: initial setup without loading an existing configuration (§4.1.1).
 - `config`: full-screen editor for the agent, model and effort of the defaults and each role (§4.1.2). It needs a terminal.
-- `up [--agent claude|codex|pi] [--no-attach] [--dry-run] [init's setup options]`: the setup options apply only when there is no configuration yet (§4.1.1); with one, they are a usage error.
+- `up [--agent claude|codex|pi|agy] [--no-attach] [--dry-run] [--resume|--new] [init's setup options]`: the setup options apply only when there is no configuration yet (§4.1.1); with one, they are a usage error. `--resume` and `--new` answer the resume question of a host that resumes agents (herdr-core, see [herdr-core.md](herdr-core.md)): with recorded conversations to resume, `up` on a terminal asks; a dry run, an action or no terminal resumes. They exclude each other.
 - `add <role>`
 - `close <name>`
 - `board [--file PATH] [--once] [--interval S]`: `S` is a finite number of seconds above 0 and at most 3600 that does not round to a zero duration; anything else is a usage error (exit 2).

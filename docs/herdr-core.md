@@ -336,7 +336,8 @@ Still to test:
      the tab and the terminal address, read from the terminal's labels. The hook takes the
      first inherited place (TUI pane, then core terminal) that has a binding; an incomplete
      TUI environment only rules the TUI out. The hook verifies the
-     space (`space_id` of the snapshot's root), the tab and `crew.tab`, then labels the
+     project (`crew.project`, or for an older crew its space id), the space, the tab and
+     `crew.tab`, then labels the
      terminal `crew.session=<binding token>` instead of `pane.report_agent_session`. `up`
      resumes by typing `herdr-crew codex-resume <token>`; `codex-resume` refuses when another
      live terminal holds that token.
@@ -366,7 +367,37 @@ Still to test:
      order; a space and a tab renamed by hand kept their names. The palette entry loads
      without errors (`herdr-app status`), but typing into the palette could not be
      automated.
-8. **Retire the TUI backend** once core + app cover everything. Remove
+8. **Space and resume: done.**
+   - **The launch space.** Crew terminals carry `crew.project=<project id>` (the old
+     `crew-<hash>` space id, derived from the main checkout), and `load` finds the crew by
+     it, plus terminals of an older crew by `herdr.space=<project id>`. A crew stays in the
+     space its terminals are in. A new one joins the space `up` was launched from: the app
+     mod passes the focused space in `CREW_HC_SPACE`, and a terminal's own `herdr.space`
+     comes from `hc get $HC_TERMINAL_ID`. The Herdr app and wooloo (which reads and writes
+     the app's `herdr-app` document) both file a terminal into the space its `herdr.space`
+     names, so the crew's tabs appear in that space. A terminal of another project's crew
+     is not joined; without a launch space the crew gets its own, `herdr.space=<project
+     id>`, as before.
+   - **A joined space** keeps its name (`create_workspace` and `tidy` rename only the
+     crew's own space), and `tidy` keeps its other tabs before the crew's.
+   - **Resume beyond the terminals.** `crew.session` lives on the terminal, so closing the
+     space or losing the terminals forgot every conversation. `sessions.rs` keeps each
+     session's last conversation (agent kind and what resumes it) in
+     `<git common dir>/herdr-crew-sessions.json`, written by `up` once an agent started
+     (from the terminal's labels) and by the agy and Codex hooks once the agent reported its
+     conversation. With a role's tab gone, `plan` creates it again and resumes that
+     conversation there (`ResumeAgent` on the new tab's pane); a record of another agent
+     than the configured one is ignored. `codex-resume` accepts the new terminal because it
+     checks the project label, rebinds the snapshot to the new context and refuses a token
+     another live terminal holds.
+   - **The question.** When the plan resumes anything, `up` on a terminal asks "resume or
+     new"; `--resume`/`--new` answer it, and a dry run, the dialog or no terminal resume.
+     "New" plans again with `Env::fresh`: missing tabs start new conversations, and kept
+     shells whose agent is gone get a new one too (verdict `new conversation`).
+   - **A failed resume in a new tab** (`codex-resume` or `agy --conversation` exits at once)
+     forgets the record and starts a new conversation there, with the role's prompt and
+     `start_message`; in a kept shell it still only warns.
+9. **Retire the TUI backend** once core + app cover everything. Remove
    `herdr-plugin.toml`, `startup` and the TUI-specific code (Codex native queue, `agent
    prompt`). Update README, `design.md` and the CHANGELOG.
 
