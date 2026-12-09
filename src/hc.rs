@@ -3,7 +3,12 @@
 //! herdr-core has terminals, not workspaces or tabs. The crew maps them onto labels that the
 //! Herdr app adopts (`~/.config/herdr-app/AGENTS.md`):
 //!
-//! - the project's space is `herdr.space=<space id>`, an id derived from the main checkout;
+//! - every crew terminal carries `crew.project=<project id>`, an id derived from the main
+//!   checkout, so that the crew is found wherever it lives;
+//! - its space is `herdr.space=<space id>`: the space the crew already lives in, else the one
+//!   `up` was launched from (the app's own space id, as the app and wooloo file terminals by
+//!   it), else a space of its own whose id is the project id. Crews made before `crew.project`
+//!   are found by that space id;
 //! - each tab is one kept terminal running a login shell, `herdr.tab=<tab id>`;
 //! - `crew.tab=<label>` names the tab for the crew (the role or the board), and
 //!   `crew.agent=<name>` / `crew.kind=<kind>` record the agent the crew typed into its shell.
@@ -54,8 +59,22 @@ pub struct Hc {
     bin: OsString,
     /// `herdr-app`, for names and focus in an open window; optional.
     app: OsString,
-    /// The project's space, set by `load`, which runs before any step.
-    space: OnceCell<String>,
+    /// Where the crew lives, set by `load`, which runs before any step.
+    place: OnceCell<Place>,
+}
+
+/// The crew's project id and the space its terminals go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    project: String,
+    space: String,
+}
+
+impl Place {
+    /// Whether the space is the crew's own (named after the crew), not a space it joined.
+    fn own(&self) -> bool {
+        self.space == self.project
+    }
 }
 
 #[derive(Debug)]
@@ -75,7 +94,7 @@ impl Hc {
         Hc {
             bin: std::env::var_os("CREW_HC_BIN").unwrap_or_else(|| "hc".into()),
             app: std::env::var_os("CREW_HERDR_APP_BIN").unwrap_or_else(|| "herdr-app".into()),
-            space: OnceCell::new(),
+            place: OnceCell::new(),
         }
     }
 
@@ -201,6 +220,47 @@ impl Hc {
         Ok(terminals)
     }
 
+    /// The live terminals of the project's crew: those with its `crew.project`, and those of
+    /// a crew made before that label, in the space named after the project. Oldest first.
+    fn crew_terminals(&self, project: &str) -> Result<Vec<Value>, HcError> {
+        let mut terminals = self.labeled("crew.project", project)?;
+        for t in self.labeled("herdr.space", project)? {
+            if label(&t, "crew.project").is_none_or(|p| p == project)
+                && !terminals.iter().any(|x| x["address"] == t["address"])
+            {
+                terminals.push(t);
+            }
+        }
+        terminals.sort_by_key(created);
+        Ok(terminals)
+    }
+
+    /// The space `up` was launched from: the app mod's focused space (`CREW_HC_SPACE`), else
+    /// the `herdr.space` of this process's terminal (`HC_TERMINAL_ID`), unless that terminal
+    /// belongs to another project's crew. Best effort: `None` when there is none.
+    fn launch_space(&self, project: &str) -> Option<String> {
+        let valid = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        };
+        if let Ok(space) = std::env::var("CREW_HC_SPACE") {
+            return valid(&space).then_some(space);
+        }
+        let address = std::env::var("HC_TERMINAL_ID").ok()?;
+        let t = self.terminal(&address).ok()?;
+        if t["state"] != "live" || label(&t, "crew.project").is_some_and(|p| p != project) {
+            return None;
+        }
+        let space = label(&t, "herdr.space")?;
+        // An older crew's own space, of another project.
+        if space.starts_with("crew-") && space != project {
+            return None;
+        }
+        valid(space).then(|| space.to_string())
+    }
+
     /// The terminal hosting `tab`.
     fn tab_terminal(&self, tab: &str) -> Result<String, String> {
         let terminals = self
@@ -221,6 +281,11 @@ impl Hc {
         cwd: &Path,
         env: &PaneEnv,
     ) -> Result<(String, String), String> {
+        let project = &self
+            .place
+            .get()
+            .ok_or("the crew's state was not loaded")?
+            .project;
         let tab = format!(
             "{space}-{}",
             files::random_hex(4).map_err(|e| e.to_string())?
@@ -231,6 +296,7 @@ impl Hc {
             format!("herdr.space={space}"),
             format!("herdr.tab={tab}"),
             format!("crew.core={id}"),
+            format!("crew.project={project}"),
         ];
         if let Some(label) = label {
             labels.push(format!("crew.tab={label}"));
@@ -335,8 +401,9 @@ fn new_uuid() -> std::io::Result<String> {
     ))
 }
 
-/// The project's space id: stable for its main checkout, readable in labels.
-pub fn space_id(root: &Path) -> String {
+/// The project's id (`crew.project`), and the id of the crew's own space: stable for its main
+/// checkout, readable in labels.
+pub fn project_id(root: &Path) -> String {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let hash = files::fnv64(0xcbf2_9ce4_8422_2325, root.to_string_lossy().as_bytes());
     format!("crew-{hash:016x}")
@@ -402,11 +469,13 @@ fn state_of(space: &str, terminals: &[Value]) -> HerdrState {
 }
 
 /// The window commands that give the crew's space its label and its tabs their names and
-/// order, from `herdr-app ls` and the space's terminals. Tabs that are not the crew's keep
-/// their place after the crew's.
+/// order, from `herdr-app ls` and the crew's terminals. In its own space, tabs that are not
+/// the crew's keep their place after the crew's; a space the crew joined keeps its name and its
+/// other tabs come first.
 fn tidy_commands(
     c: &Config,
     space: &str,
+    own: bool,
     ls: &Value,
     terminals: &[Value],
 ) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
@@ -422,7 +491,7 @@ fn tidy_commands(
         let name = shown["name"].as_str().unwrap_or_default();
         !name.is_empty() && Some(name) != folder.as_deref()
     });
-    if !space_named && shown["name"] != c.label.as_str() {
+    if own && !space_named && shown["name"] != c.label.as_str() {
         commands.push((
             "space.rename",
             vec![("id", space.to_string()), ("name", c.label.clone())],
@@ -464,11 +533,13 @@ fn tidy_commands(
             ));
         }
     }
-    // The crew's tabs first, in its order; a stable sort keeps the others as they are.
+    // The crew's tabs in its order, first in its own space and after the others in a space it
+    // joined; a stable sort keeps the others as they are.
+    let (crew, others) = if own { (0, 1) } else { (1, 0) };
     let mut wanted: Vec<&(&str, Option<&str>, &Value)> = tabs.iter().collect();
     wanted.sort_by_key(|(_, name, _)| match name {
-        Some(name) => (0, order(name)),
-        None => (1, (0, 0)),
+        Some(name) => (crew, order(name)),
+        None => (others, (0, 0)),
     });
     let current: Vec<&str> = tabs.iter().map(|(id, _, _)| *id).collect();
     let target: Vec<&str> = wanted.iter().map(|(id, _, _)| *id).collect();
@@ -604,21 +675,27 @@ impl Backend for Hc {
     /// `hc` starts the core when none runs, so a failure is no empty state: only a dry run
     /// (`Load::Read`) may plan as if the core were empty.
     fn load(&self, c: &Config, mode: Load) -> Result<HerdrState, LoadError> {
-        let space = self.space.get_or_init(|| space_id(&c.root)).clone();
-        let terminals = self
-            .labeled("herdr.space", &space)
-            .map_err(|e| match mode {
-                Load::Start(..) => {
-                    LoadError::Failed(format!("could not read the crew from herdr-core: {e}"))
-                }
-                Load::Read => LoadError::Unreachable {
-                    denied: e.kind == "output"
-                        && (e.message.contains("Operation not permitted")
-                            || e.message.contains("PermissionDenied")),
-                    message: e.to_string(),
-                },
-            })?;
-        Ok(state_of(&space, &terminals))
+        let project = project_id(&c.root);
+        let terminals = self.crew_terminals(&project).map_err(|e| match mode {
+            Load::Start(..) => {
+                LoadError::Failed(format!("could not read the crew from herdr-core: {e}"))
+            }
+            Load::Read => LoadError::Unreachable {
+                denied: e.kind == "output"
+                    && (e.message.contains("Operation not permitted")
+                        || e.message.contains("PermissionDenied")),
+                message: e.to_string(),
+            },
+        })?;
+        // A crew stays in the space it lives in; a new one joins the space `up` runs in.
+        let space = terminals
+            .iter()
+            .find_map(|t| label(t, "herdr.space"))
+            .map(str::to_string)
+            .or_else(|| self.launch_space(&project))
+            .unwrap_or_else(|| project.clone());
+        let place = self.place.get_or_init(|| Place { project, space });
+        Ok(state_of(&place.space, &terminals))
     }
 
     fn foreground(&self, pane: &str) -> Foreground {
@@ -654,15 +731,19 @@ impl Backend for Hc {
     }
 
     fn create_workspace(&self, label: &str, cwd: &Path, env: &PaneEnv) -> Result<Created, String> {
-        let space = self
-            .space
+        let place = self
+            .place
             .get()
             .cloned()
             .ok_or("the crew's state was not loaded")?;
+        let space = place.space.clone();
         let (tab, pane) = self
             .new_tab(&space, None, cwd, env)
             .map_err(|e| format!("could not create workspace \"{label}\": {e}"))?;
-        self.app_do("space.rename", &[("id", &space), ("name", label)]);
+        // A space the crew joined keeps its name.
+        if place.own() {
+            self.app_do("space.rename", &[("id", &space), ("name", label)]);
+        }
         Ok(Created {
             workspace: space,
             tab,
@@ -784,6 +865,13 @@ impl Backend for Hc {
         true
     }
 
+    fn recorded_session(&self, pane: &str) -> Option<(String, String)> {
+        let t = self.terminal(pane).ok()?;
+        let kind = label(&t, "crew.kind")?;
+        let session = label(&t, "crew.session").filter(|s| !s.is_empty())?;
+        Some((kind.to_string(), session.to_string()))
+    }
+
     fn codex_context(&self, pane: &str) -> Result<crate::codex::Context, String> {
         let t = self.get(pane)?;
         let label = |key: &str| {
@@ -807,16 +895,16 @@ impl Backend for Hc {
     /// the window was closed, or made again after their terminal ended, have Herdr's names and
     /// come last.
     fn tidy(&self, c: &Config) {
-        let Some(space) = self.space.get() else {
+        let Some(place) = self.place.get() else {
             return;
         };
         let Some(ls) = self.app_ls() else {
             return;
         };
-        let Ok(terminals) = self.labeled("herdr.space", space) else {
+        let Ok(terminals) = self.crew_terminals(&place.project) else {
             return;
         };
-        for (command, args) in tidy_commands(c, space, &ls, &terminals) {
+        for (command, args) in tidy_commands(c, &place.space, place.own(), &ls, &terminals) {
             let args: Vec<(&str, &str)> = args.iter().map(|(k, v)| (*k, v.as_str())).collect();
             self.app_do(command, &args);
         }
@@ -866,7 +954,7 @@ mod tests {
             {"id": "b", "name": "status", "named": true},
             {"id": "c", "name": "4", "named": false},
         ]}]});
-        let commands: Vec<String> = tidy_commands(&c, "s", &ls, &terminals)
+        let commands: Vec<String> = tidy_commands(&c, "s", true, &ls, &terminals)
             .into_iter()
             .map(|(name, args)| {
                 let args: Vec<String> = args.into_iter().map(|(_, v)| v).collect();
@@ -888,9 +976,9 @@ mod tests {
         let ls = json!({"spaces": [{"id": "s", "name": "crew", "named": true, "tabs": [
             {"id": "a", "name": "lead"}, {"id": "c", "name": "dev"}, {"id": "b", "name": "status"},
         ]}]});
-        assert!(tidy_commands(&c, "s", &ls, &terminals).is_empty());
+        assert!(tidy_commands(&c, "s", true, &ls, &terminals).is_empty());
         // Another space, or no window: nothing.
-        assert!(tidy_commands(&c, "other", &ls, &terminals).is_empty());
+        assert!(tidy_commands(&c, "other", true, &ls, &terminals).is_empty());
 
         // `herdr-app ls` has no `named`: an unnamed space has the repo's name, an unnamed tab
         // its place. dev is third ("3"), so it is unnamed; "notes" was named by someone.
@@ -900,7 +988,7 @@ mod tests {
             {"id": "c", "name": "3"},
             {"id": "x", "name": "notes"},
         ]}]});
-        let commands: Vec<String> = tidy_commands(&c, "s", &ls, &terminals)
+        let commands: Vec<String> = tidy_commands(&c, "s", true, &ls, &terminals)
             .into_iter()
             .map(|(name, args)| {
                 let args: Vec<String> = args.into_iter().map(|(_, v)| v).collect();
@@ -922,7 +1010,32 @@ mod tests {
         let ls = json!({"spaces": [{"id": "s", "name": "work", "tabs": [
             {"id": "a", "name": "lead"}, {"id": "c", "name": "dev"}, {"id": "b", "name": "status"},
         ]}]});
-        assert!(tidy_commands(&c, "s", &ls, &terminals).is_empty());
+        assert!(tidy_commands(&c, "s", true, &ls, &terminals).is_empty());
+
+        // A space the crew joined (the one `up` ran in) keeps its name, and the tabs that were
+        // there come before the crew's.
+        let ls = json!({"spaces": [{"id": "s", "name": "repo", "named": false, "tabs": [
+            {"id": "a", "name": "lead", "named": true},
+            {"id": "x", "name": "1", "named": false},
+            {"id": "c", "name": "dev", "named": true},
+            {"id": "b", "name": "status", "named": true},
+        ]}]});
+        let commands: Vec<String> = tidy_commands(&c, "s", false, &ls, &terminals)
+            .into_iter()
+            .map(|(name, args)| {
+                let args: Vec<String> = args.into_iter().map(|(_, v)| v).collect();
+                format!("{name} {}", args.join(" "))
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "tab.move x 1",
+                "tab.move a 2",
+                "tab.move c 3",
+                "tab.move b 4"
+            ]
+        );
     }
 
     fn terminal(address: &str, tab: &str, labels: Value, fg_pid: u64, status: Value) -> Value {
@@ -1047,10 +1160,10 @@ mod tests {
     }
 
     #[test]
-    fn space_ids_are_stable_and_readable() {
-        let a = space_id(Path::new("/nonexistent/project"));
-        assert_eq!(a, space_id(Path::new("/nonexistent/project")));
-        assert_ne!(a, space_id(Path::new("/nonexistent/other")));
+    fn project_ids_are_stable_and_readable() {
+        let a = project_id(Path::new("/nonexistent/project"));
+        assert_eq!(a, project_id(Path::new("/nonexistent/project")));
+        assert_ne!(a, project_id(Path::new("/nonexistent/other")));
         assert!(a.starts_with("crew-") && a.len() == 21, "{a}");
     }
 }

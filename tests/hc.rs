@@ -184,6 +184,169 @@ fn up_creates_one_labeled_terminal_per_tab_in_the_project_space() {
     assert!(board["labels"].get("crew.agent").is_none());
 }
 
+/// A terminal the Herdr app (or wooloo) started in its space `space`, as `hc` shows it.
+fn app_terminal(f: &Fixture, space: &str, extra: &[&str]) -> String {
+    let mut c = Command::new(f.root.join("hc"));
+    c.env("CREW_TEST_STATE", &f.state).args([
+        "--json",
+        "run",
+        "--bg",
+        "--label",
+        &format!("herdr.space={space}"),
+        "--label",
+        &format!("herdr.tab=tb-{space}"),
+    ]);
+    for l in extra {
+        c.args(["--label", l]);
+    }
+    let out = c.output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["address"].as_str().unwrap().to_string()
+}
+
+/// What closing the crew's space, or a core that lost its terminals, leaves: none of them.
+fn remove_terminals(f: &Fixture) {
+    let mut state: Value =
+        serde_json::from_slice(&fs::read(f.state.join("hc.json")).unwrap()).unwrap();
+    state["terminals"] = Value::Array(Vec::new());
+    fs::write(f.state.join("hc.json"), state.to_string()).unwrap();
+}
+
+#[test]
+fn up_joins_the_space_it_is_launched_from_and_stays_there() {
+    let f = Fixture::new(CONFIG);
+    let shell = app_terminal(&f, "spwork", &[]);
+    ok(&f
+        .crew(&["up"])
+        .env("HC_TERMINAL_ID", &shell)
+        .output()
+        .unwrap());
+    let crew: Vec<Value> = f
+        .terminals()
+        .into_iter()
+        .filter(|t| t["labels"].get("crew.tab").is_some())
+        .collect();
+    assert_eq!(crew.len(), 3, "{crew:#?}");
+    let project = crew[0]["labels"]["crew.project"].as_str().unwrap();
+    assert!(project.starts_with("crew-"), "{project}");
+    for t in &crew {
+        assert_eq!(t["labels"]["herdr.space"], "spwork", "{t:#?}");
+        assert_eq!(t["labels"]["crew.project"], project);
+    }
+    // The user's own shell in that space is no crew tab.
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c[0] == "send" && c[1] == shell),
+        "{calls:?}"
+    );
+    // Found again from anywhere: from another space, or from no terminal, nothing to do.
+    let other = app_terminal(&f, "spother", &[]);
+    let text = ok(&f
+        .crew(&["up"])
+        .env("HC_TERMINAL_ID", &other)
+        .output()
+        .unwrap());
+    assert!(text.contains("nothing to do"), "{text}");
+    assert!(ok(&f.run(&["up"])).contains("nothing to do"));
+    assert_eq!(f.terminals().len(), 5);
+}
+
+#[test]
+fn up_from_another_crew_terminal_makes_a_space_of_its_own() {
+    let f = Fixture::new(CONFIG);
+    let foreign = app_terminal(&f, "spx", &["crew.project=crew-0000000000000000"]);
+    ok(&f
+        .crew(&["up"])
+        .env("HC_TERMINAL_ID", &foreign)
+        .output()
+        .unwrap());
+    let lead = f.tab("lead");
+    let space = lead["labels"]["herdr.space"].as_str().unwrap();
+    assert_eq!(space, lead["labels"]["crew.project"].as_str().unwrap());
+    // The focused space the app mod passes wins over the terminal's.
+    let g = Fixture::new(CONFIG);
+    let shell = app_terminal(&g, "spwork", &[]);
+    ok(&g
+        .crew(&["up"])
+        .env("HC_TERMINAL_ID", &shell)
+        .env("CREW_HC_SPACE", "spfocused")
+        .output()
+        .unwrap());
+    assert_eq!(g.tab("lead")["labels"]["herdr.space"], "spfocused");
+}
+
+#[test]
+fn a_crew_whose_terminals_are_gone_resumes_or_starts_new_conversations() {
+    let f = Fixture::new(CONFIG);
+    ok(&f.run(&["up"]));
+    let session = f.tab("lead")["labels"]["crew.session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    remove_terminals(&f);
+    let dry = ok(&f.run(&["up", "--dry-run"]));
+    assert!(
+        dry.contains(&format!("resume (session {session})")),
+        "{dry}"
+    );
+    // No terminal to ask in: resume.
+    let text = ok(&f.run(&["up"]));
+    assert!(text.contains("lead resumed in"), "{text}");
+    assert!(text.contains("resumed its conversation"), "{text}");
+    let lead = f.tab("lead");
+    let typed = lead["typed"][0].as_str().unwrap();
+    assert!(
+        typed.starts_with(&format!(
+            "claude --resume {session} -n lead --append-system-prompt-file "
+        )),
+        "{typed}"
+    );
+    assert!(!typed.contains("Confirm your role"), "{typed}");
+    assert!(ok(&f.run(&["up"])).contains("nothing to do"));
+
+    // --new: every role starts a new conversation, which the next up resumes.
+    remove_terminals(&f);
+    let dry = ok(&f.run(&["up", "--dry-run", "--new"]));
+    assert!(!dry.contains("resume"), "{dry}");
+    let text = ok(&f.run(&["up", "--new"]));
+    assert!(text.contains("started"), "{text}");
+    let lead = f.tab("lead");
+    let fresh = lead["labels"]["crew.session"].as_str().unwrap().to_string();
+    assert_ne!(fresh, session);
+    assert!(
+        lead["typed"][0]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("claude --session-id {fresh} ")),
+        "{lead:#?}"
+    );
+    remove_terminals(&f);
+    let text = ok(&f.run(&["up", "--resume"]));
+    assert!(text.contains("lead resumed in"), "{text}");
+    assert!(
+        f.tab("lead")["typed"][0]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("claude --resume {fresh} ")),
+    );
+
+    // --new over kept shells whose agents are gone starts new conversations in them.
+    lose_agent(&f, "lead");
+    let text = ok(&f.run(&["up", "--new"]));
+    assert!(text.contains("started a new conversation"), "{text}");
+    let typed = f.tab("lead")["typed"].as_array().unwrap().clone();
+    assert!(
+        typed[1]
+            .as_str()
+            .unwrap()
+            .starts_with("claude --session-id "),
+        "{typed:?}"
+    );
+
+    let both = f.run(&["up", "--resume", "--new"]);
+    assert_eq!(both.status.code(), Some(2), "{both:?}");
+}
+
 #[test]
 fn a_second_up_changes_nothing() {
     let f = Fixture::new(CONFIG);
@@ -462,6 +625,24 @@ fn codex_roles_bind_to_their_terminal_and_resume_through_the_crew() {
         .unwrap();
     assert!(!out.status.success(), "{out:?}");
 
+    // The conversation outlives the terminals: with the crew's tabs gone, `up` makes lead's tab
+    // again and resumes it there, where `codex-resume` accepts the new terminal.
+    remove_terminals(&f);
+    let text = ok(&run(&["up"]));
+    assert!(text.contains("lead resumed in"), "{text}");
+    let lead = f.tab("lead");
+    assert_eq!(
+        lead["typed"][0],
+        format!("herdr-crew codex-resume {token}").as_str()
+    );
+    let out = f
+        .crew(&["codex-resume", &token])
+        .env("CODEX_HOME", &home)
+        .env("HC_TERMINAL_ID", lead["address"].as_str().unwrap())
+        .output()
+        .unwrap();
+    ok(&out);
+
     // A resume that exits at once (no saved conversation) warns, forgets the session and
     // lets `up` go on; the next `up` does not try it again.
     lose_agent(&f, "lead");
@@ -490,6 +671,37 @@ fn codex_roles_bind_to_their_terminal_and_resume_through_the_crew() {
     send.stdin.take().unwrap().write_all(b"hello dev").unwrap();
     let text = ok(&send.wait_with_output().unwrap());
     assert!(text.contains("sent to dev"), "{text}");
+
+    // A kept conversation that cannot be resumed in the tab made for it: the role starts a new
+    // one there, and the record is replaced by the new conversation's.
+    let lead = f.tab("lead")["address"].as_str().unwrap().to_string();
+    hook(
+        &f,
+        "codex-hook",
+        &lead,
+        &event("resume", "lead-id"),
+        &home_env,
+    );
+    let kept = f.tab("lead")["labels"]["crew.session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    remove_terminals(&f);
+    let text = ok(&f
+        .crew(&["up"])
+        .env("CODEX_HOME", &home)
+        .env("CREW_TEST_HC_LOST", &kept)
+        .output()
+        .unwrap());
+    assert!(text.contains("starting a new conversation there"), "{text}");
+    let typed = f.tab("lead")["typed"].as_array().unwrap().clone();
+    assert_eq!(typed[0], format!("herdr-crew codex-resume {kept}").as_str());
+    assert!(
+        typed[1].as_str().unwrap().starts_with("codex "),
+        "{typed:?}"
+    );
+    let dry = ok(&run(&["up", "--dry-run"]));
+    assert!(!dry.contains(&kept), "{dry}");
 }
 
 #[test]
@@ -786,4 +998,11 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
     assert!(resume.starts_with("agy --conversation conv-1"), "{resume}");
     assert!(!resume.contains("--prompt-interactive"), "{resume}");
     assert!(ok(&f.run(&["up"])).contains("nothing to do"));
+
+    // The conversation outlives the terminals.
+    remove_terminals(&f);
+    let text = ok(&f.run(&["up"]));
+    assert!(text.contains("lead resumed in"), "{text}");
+    let resume = f.tab("lead")["typed"][0].as_str().unwrap().to_string();
+    assert!(resume.starts_with("agy --conversation conv-1"), "{resume}");
 }

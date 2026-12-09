@@ -24,6 +24,7 @@ mod plan;
 mod process;
 mod prompt;
 mod send;
+mod sessions;
 mod tui;
 
 use std::collections::BTreeSet;
@@ -49,13 +50,15 @@ const USAGE: &str = "usage: herdr-crew [--root DIR] <command>
        [--no-tui] [--yes] [--dry-run]
                                  configure a crew with the setup wizard
   config                         edit each role's agent, model and effort in a terminal UI
-  up [--agent claude|codex|pi|agy] [--no-attach] [--dry-run]
+  up [--agent claude|codex|pi|agy] [--no-attach] [--dry-run] [--resume|--new]
      [--preset ...] [--topology tabs|tree] [--models ...] [--name NAME]
      [--base REMOTE/BRANCH] [--shared-checkout] [--no-ignore] [--memory json|wiki]
      [--no-tui] [--yes]
                                  start sessions; without a crew.toml, set one up first
                                  (setup options as for init); --agent on an existing
-                                 crew saves a new default agent
+                                 crew saves a new default agent; on herdr-core, with
+                                 a previous crew session, asks whether to resume each
+                                 role's conversation (--resume) or start new ones (--new)
   add <role>                     add an extra instance of a role with extra = true
   close <name>                   close the tab of an extra instance (keeps its worktree)
   send <session>                 send the message on stdin to another crew session
@@ -120,6 +123,9 @@ struct Args {
     positional: Vec<String>,
     no_attach: bool,
     dry_run: bool,
+    /// `up --resume` / `up --new`: what to do with the recorded conversations, without asking.
+    resume: bool,
+    new: bool,
     send_check: bool,
     once: bool,
     file: Option<PathBuf>,
@@ -162,6 +168,8 @@ fn parse_args(raw: Vec<String>) -> Result<Args, Fail> {
                 })?);
             }
             "--no-attach" => a.no_attach = true,
+            "--resume" => a.resume = true,
+            "--new" => a.new = true,
             "--preset" => {
                 let preset = value("--preset")?;
                 a.init.preset = Some(init::Preset::parse(&preset).ok_or_else(|| {
@@ -237,6 +245,8 @@ fn parse_args(raw: Vec<String>) -> Result<Args, Fail> {
             "agent",
             "no_attach",
             "dry_run",
+            "resume",
+            "new",
             "preset",
             "topology",
             "models",
@@ -261,6 +271,8 @@ fn parse_args(raw: Vec<String>) -> Result<Args, Fail> {
     let used = [
         ("no_attach", a.no_attach),
         ("dry_run", a.dry_run),
+        ("resume", a.resume),
+        ("new", a.new),
         ("check", a.send_check),
         ("once", a.once),
         ("file", a.file.is_some()),
@@ -286,6 +298,9 @@ fn parse_args(raw: Vec<String>) -> Result<Args, Fail> {
             a.command,
             name.replace('_', "-")
         )));
+    }
+    if a.resume && a.new {
+        return Err(Fail::usage("--resume and --new exclude each other"));
     }
     if a.command == "mem" {
         let Some(sub) = a.positional.first().map(String::as_str) else {
@@ -462,6 +477,16 @@ fn env(
         herdr.map(|h| h.foreground(&pane.id))
     });
     let now = now_rfc3339();
+    let resume = herdr.is_some_and(|h| h.resumes_agents());
+    // Only a host that resumes agents resumes the conversations kept beyond their terminals.
+    let recorded = if resume {
+        sessions::read(&c.root)
+            .into_iter()
+            .filter_map(|(name, r)| Some((name, (agent::Kind::parse(&r.agent)?, r.session))))
+            .collect()
+    } else {
+        Default::default()
+    };
     Env {
         agent_cmd: std::env::var("CREW_AGENT_CMD")
             .ok()
@@ -469,7 +494,9 @@ fn env(
         binary: binary(),
         worktrees,
         board_pane,
-        resume: herdr.is_some_and(|h| h.resumes_agents()),
+        resume,
+        recorded,
+        fresh: false,
         status_exists: c.board_path().exists(),
         current_schema: std::fs::read_to_string(c.root.join(prompt::SCHEMA_FILE)).ok(),
         now,
@@ -587,6 +614,67 @@ fn agent_kinds(c: &Config) -> String {
     kinds.join(" + ")
 }
 
+/// Whether the verdict starts a session with a new conversation (the board is no session).
+fn starts_new(c: &Config, name: &str, verdict: &plan::Verdict) -> bool {
+    matches!(verdict, plan::Verdict::Create | plan::Verdict::New) && name != c.board.tab
+}
+
+/// Whether `up` starts new conversations rather than resuming the recorded ones of `resumable`
+/// (role, session): `--new` or `--resume` decide; otherwise the user is asked when someone can
+/// answer, and a dry run, an action or no terminal resume.
+fn choose_fresh(
+    c: &Config,
+    a: &Args,
+    action: bool,
+    resumable: &[(&str, &str)],
+) -> Result<bool, Fail> {
+    if resumable.is_empty() || a.resume {
+        return Ok(false);
+    }
+    if a.new {
+        return Ok(true);
+    }
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    if a.dry_run || action || !terminal {
+        return Ok(false);
+    }
+    let width = resumable.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+    eprintln!(
+        "herdr-crew: crew \"{}\" has a previous session; its roles can resume their conversations:",
+        c.label
+    );
+    for (name, session) in resumable {
+        let kind = c.session_role(name).map_or("?", |r| r.kind.as_str());
+        eprintln!("  {name:<width$}  {kind} {session}");
+    }
+    loop {
+        eprint!("herdr-crew: resume them (r) or start new conversations (n)? [R/n] ");
+        let mut line = String::new();
+        if std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| Fail::run(e.to_string()))?
+            == 0
+        {
+            eprintln!();
+            return Ok(false);
+        }
+        match parse_choice(&line) {
+            Some(fresh) => return Ok(fresh),
+            None => eprintln!("herdr-crew: answer r to resume or n for new conversations"),
+        }
+    }
+}
+
+/// An answer to the resume question: `Some(true)` for new conversations; empty resumes.
+fn parse_choice(line: &str) -> Option<bool> {
+    match line.trim().to_ascii_lowercase().as_str() {
+        "" | "r" | "resume" | "y" | "yes" => Some(false),
+        "n" | "new" | "no" => Some(true),
+        _ => None,
+    }
+}
+
 /// What a verdict means once `up` has run, for the closing summary.
 fn outcome(verdict: &plan::Verdict, board: bool) -> String {
     match (verdict, board) {
@@ -598,6 +686,7 @@ fn outcome(verdict: &plan::Verdict, board: bool) -> String {
         (plan::Verdict::Occupied(why), _) => format!("already running ({why})"),
         (plan::Verdict::NoAgent, _) => "tab without an agent: see the warning above".into(),
         (plan::Verdict::Resume(_), _) => "resumed its conversation".into(),
+        (plan::Verdict::New, _) => "started a new conversation".into(),
         (plan::Verdict::LeaveAlone(why), _) => format!("left alone ({why})"),
     }
 }
@@ -613,10 +702,7 @@ fn summary(c: &Config, p: &plan::Plan, open: Option<&str>) -> String {
             outcome(verdict, *name == c.board.tab)
         ));
     }
-    let started = p
-        .verdicts
-        .iter()
-        .any(|(n, v)| *v == plan::Verdict::Create && *n != c.board.tab);
+    let started = p.verdicts.iter().any(|(n, v)| starts_new(c, n, v));
     if started {
         out.push_str(
             "herdr-crew: the new sessions wait for a task: give one in a role's tab. The first \
@@ -761,8 +847,20 @@ fn up_inner(
         }
         Err(e) => return Err(fail_notify(herdr, e.to_string())),
     };
-    let e = env(c, &state, Some(herdr), worktrees);
+    let mut e = env(c, &state, Some(herdr), worktrees);
     let mut p = plan::plan(c, &state, &e);
+    let resumable: Vec<(&str, &str)> = p
+        .verdicts
+        .iter()
+        .filter_map(|(name, v)| match v {
+            plan::Verdict::Resume(session) => Some((name.as_str(), session.as_str())),
+            _ => None,
+        })
+        .collect();
+    if choose_fresh(c, a, herdr.action(), &resumable)? {
+        e.fresh = true;
+        p = plan::plan(c, &state, &e);
+    }
     if let Some((_, Some(content))) = &selection {
         p.steps.insert(
             0,
@@ -791,7 +889,7 @@ fn up_inner(
     let started = p
         .verdicts
         .iter()
-        .filter(|(n, v)| *v == plan::Verdict::Create && *n != c.board.tab)
+        .filter(|(n, v)| starts_new(c, n, v))
         .count();
     if started > 0 {
         herdr.notify(&format!(
@@ -1732,6 +1830,22 @@ mod tests {
         assert!(mcp_rw.write);
         assert!(args("mem mcp --read-only --write").is_err());
         assert!(args("mem index --write").is_err());
+    }
+
+    #[test]
+    fn the_resume_question_takes_short_answers() {
+        for (line, fresh) in [
+            ("\n", false),
+            ("R\n", false),
+            ("resume", false),
+            ("y", false),
+        ] {
+            assert_eq!(parse_choice(line), Some(fresh), "{line:?}");
+        }
+        for line in ["n\n", "NEW", " no "] {
+            assert_eq!(parse_choice(line), Some(true), "{line:?}");
+        }
+        assert_eq!(parse_choice("maybe"), None);
     }
 
     #[test]

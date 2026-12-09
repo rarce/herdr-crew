@@ -10,6 +10,24 @@ change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- herdr-core: `up` can resume a previous crew after its terminals are gone (space closed, core
+  that lost them). Each role's last conversation (Claude and pi session id, agy conversation,
+  Codex binding) is kept in the repository's Git directory
+  (`.git/herdr-crew-sessions.json`, never in `git status`), and `up` creates the missing tab
+  and resumes it there. On a terminal, `up` asks whether to resume or start new
+  conversations; `up --resume` and `up --new` answer without asking. A dry run, the app's
+  "Crew" dialog and runs without a terminal resume.
+
+### Changed
+
+- herdr-core: a new crew joins the Herdr app space `up` is launched from (the "Crew" dialog
+  uses the focused space) instead of always making its own, so its tabs appear in that space
+  in the app and in wooloo. The space keeps its name, and its other tabs stay before the
+  crew's. Crew terminals now carry a `crew.project` label, which finds the crew from any
+  space; crews made by earlier versions are still found in their own space.
+
 ## [0.16.1] - 2026-11-30
 
 ### Changed

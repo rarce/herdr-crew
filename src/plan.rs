@@ -1,7 +1,7 @@
 //! herdr state, steps and `plan(config, state, env)` (design §4.2 and §6.2). Pure: the adapter
 //! (`herdr.rs`) queries herdr, calls these functions and runs the steps.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -218,6 +218,11 @@ pub struct Env {
     /// The host leaves a lost agent's tab as a shell (herdr-core `keep`), so `up` resumes the
     /// recorded Claude or pi session there instead of only explaining how.
     pub resume: bool,
+    /// Each session's last conversation, kept beyond its terminal (see `sessions.rs`): with
+    /// `resume`, a role whose tab is gone is created again and resumes it.
+    pub recorded: BTreeMap<String, (Kind, String)>,
+    /// The user chose a new conversation for every role over resuming the recorded ones.
+    pub fresh: bool,
     pub status_exists: bool,
     /// Current content of `.herdr/status.schema.json`, when it exists.
     pub current_schema: Option<String>,
@@ -303,12 +308,13 @@ pub enum Step {
         prompt: PathBuf,
         message: Option<String>,
     },
-    /// Resumes the role's recorded conversation in its existing tab, whose shell is in front
-    /// (only on a host that resumes agents, see `Env::resume`).
+    /// Resumes the role's recorded conversation in its existing tab, whose shell is in front,
+    /// or in the tab the plan has just created for it (only on a host that resumes agents, see
+    /// `Env::resume`).
     ResumeAgent {
         agent: AgentOptions,
         name: String,
-        pane: String,
+        pane: PaneRef,
         prompt: PathBuf,
         session: String,
     },
@@ -413,6 +419,8 @@ pub enum Verdict {
     NoAgent,
     /// The tab's agent is gone; its recorded session is resumed.
     Resume(String),
+    /// The user chose a new conversation over resuming the recorded one.
+    New,
     Repair,
     LeaveAlone(String),
 }
@@ -424,6 +432,7 @@ impl fmt::Display for Verdict {
             Verdict::Occupied(why) => write!(f, "occupied ({why})"),
             Verdict::NoAgent => write!(f, "no agent"),
             Verdict::Resume(session) => write!(f, "resume (session {session})"),
+            Verdict::New => write!(f, "new conversation"),
             Verdict::Repair => write!(f, "repair"),
             Verdict::LeaveAlone(why) => write!(f, "leave alone ({why})"),
         }
@@ -560,6 +569,7 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
     }
 
     let mut create = Vec::new();
+    let mut resumed = BTreeMap::new();
     for r in &c.roles {
         if let Some(a) = s
             .agents
@@ -578,32 +588,52 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
                     .push((r.name.clone(), Verdict::Occupied(describe(a))));
                 warn_agent_mismatch(&mut p.steps, &r.name, r.kind, a);
             } else {
-                let session_pane = ws.and_then(|w| {
-                    w.panes
-                        .iter()
+                let tab_panes = || {
+                    ws.into_iter()
+                        .flat_map(|w| &w.panes)
                         .filter(|pane| same.iter().any(|t| t.id == pane.tab_id))
-                        .find(|pane| pane.agent_session.is_some())
-                });
+                };
+                let session_pane = tab_panes().find(|pane| pane.agent_session.is_some());
+                // The terminal's record, else the one kept beyond it.
+                let recorded = match session_pane {
+                    Some(pane) => pane
+                        .agent_session
+                        .clone()
+                        .zip(pane.session_agent.as_deref().and_then(Kind::parse))
+                        .map(|(session, kind)| (pane, kind, session)),
+                    None => tab_panes()
+                        .next()
+                        .zip(e.recorded.get(&r.name))
+                        .map(|(pane, (kind, session))| (pane, *kind, session.clone())),
+                };
                 if e.resume
-                    && let Some(pane) = session_pane
-                    && let Some(session) = &pane.agent_session
-                    && pane.session_agent.as_deref().and_then(Kind::parse) == Some(r.kind)
+                    && e.fresh
+                    && let Some((pane, ..)) = recorded
+                {
+                    p.verdicts.push((r.name.clone(), Verdict::New));
+                    agent_steps(
+                        c,
+                        e,
+                        &mut p.steps,
+                        &r.name,
+                        PaneRef::Existing(pane.id.clone()),
+                    );
+                    continue;
+                }
+                if e.resume
+                    && let Some((pane, kind, session)) = recorded
+                    && kind == r.kind
                 {
                     p.verdicts
                         .push((r.name.clone(), Verdict::Resume(session.clone())));
-                    let path = prompt::prompt_path(c, &r.name);
-                    p.steps.push(Step::WritePrompt {
-                        name: r.name.clone(),
-                        path: path.clone(),
-                        content: prompt::render(c, &r.name, &e.binary),
-                    });
-                    p.steps.push(Step::ResumeAgent {
-                        agent: role_agent(c, &r.name),
-                        name: r.name.clone(),
-                        pane: pane.id.clone(),
-                        prompt: path,
-                        session: session.clone(),
-                    });
+                    resume_steps(
+                        c,
+                        e,
+                        &mut p.steps,
+                        &r.name,
+                        PaneRef::Existing(pane.id.clone()),
+                        &session,
+                    );
                     continue;
                 }
                 p.verdicts.push((r.name.clone(), Verdict::NoAgent));
@@ -690,7 +720,15 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
             )));
             continue;
         }
-        p.verdicts.push((r.name.clone(), Verdict::Create));
+        // A crew whose tabs are gone resumes each role's recorded conversation in a new tab.
+        match e.recorded.get(&r.name) {
+            Some((kind, session)) if e.resume && !e.fresh && *kind == r.kind => {
+                p.verdicts
+                    .push((r.name.clone(), Verdict::Resume(session.clone())));
+                resumed.insert(r.name.clone(), session.clone());
+            }
+            _ => p.verdicts.push((r.name.clone(), Verdict::Create)),
+        }
         create.push(r.name.clone());
     }
 
@@ -728,7 +766,11 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
         tab_steps(c, e, &mut p.steps, &workspace, name, renamed.as_deref());
     }
     for name in &create {
-        agent_steps(c, e, &mut p.steps, name);
+        let pane = PaneRef::OfTab(name.clone());
+        match resumed.get(name) {
+            Some(session) => resume_steps(c, e, &mut p.steps, name, pane, session),
+            None => agent_steps(c, e, &mut p.steps, name, pane),
+        }
     }
 
     if c.wiki_dir().is_none() {
@@ -840,19 +882,43 @@ fn role_agent(c: &Config, name: &str) -> AgentOptions {
     }
 }
 
-fn agent_steps(c: &Config, e: &Env, steps: &mut Vec<Step>, name: &str) {
+/// Writes the role's prompt and resumes its recorded conversation in `pane`.
+fn resume_steps(
+    c: &Config,
+    e: &Env,
+    steps: &mut Vec<Step>,
+    name: &str,
+    pane: PaneRef,
+    session: &str,
+) {
     let path = prompt::prompt_path(c, name);
     steps.push(Step::WritePrompt {
         name: name.to_string(),
         path: path.clone(),
         content: prompt::render(c, name, &e.binary),
     });
-    let pane = PaneRef::OfTab(name.to_string());
+    steps.push(Step::ResumeAgent {
+        agent: role_agent(c, name),
+        name: name.to_string(),
+        pane,
+        prompt: path,
+        session: session.to_string(),
+    });
+}
+
+fn agent_steps(c: &Config, e: &Env, steps: &mut Vec<Step>, name: &str, pane: PaneRef) {
+    let path = prompt::prompt_path(c, name);
+    steps.push(Step::WritePrompt {
+        name: name.to_string(),
+        path: path.clone(),
+        content: prompt::render(c, name, &e.binary),
+    });
+    let new_tab = matches!(pane, PaneRef::OfTab(_));
     steps.push(match &e.agent_cmd {
         Some(cmd) => Step::RunInPane {
             pane,
             command: cmd.clone(),
-            new_tab: true,
+            new_tab,
         },
         None => Step::StartAgent {
             agent: role_agent(c, name),
@@ -1022,7 +1088,8 @@ pub fn plan_add(c: &Config, s: &HerdrState, e: &Env, role: &str) -> Result<(Stri
         &name,
         None,
     );
-    agent_steps(c, e, &mut p.steps, &name);
+    let pane = PaneRef::OfTab(name.clone());
+    agent_steps(c, e, &mut p.steps, &name, pane);
     Ok((name, p))
 }
 
@@ -1462,6 +1529,53 @@ mod tests {
     }
 
     #[test]
+    fn a_crew_whose_tabs_are_gone_resumes_its_kept_conversations_in_new_tabs() {
+        let c = basic();
+        let mut e = Env {
+            resume: true,
+            ..settled(&c, Foreground::Other("herdr-crew".into()))
+        };
+        e.recorded
+            .insert("acme-lead".into(), (Kind::Claude, "0f3c".into()));
+        // A record of another agent than the configured one is not resumed.
+        e.recorded
+            .insert("acme-reviewer".into(), (Kind::Codex, "abcd".into()));
+        let p = plan(&c, &HerdrState::default(), &e);
+        assert_eq!(
+            p.verdicts[0],
+            ("acme-lead".into(), Verdict::Resume("0f3c".into()))
+        );
+        assert_eq!(p.verdicts[1], ("acme-reviewer".into(), Verdict::Create));
+        let resume = p
+            .steps
+            .iter()
+            .find_map(|s| match s {
+                Step::ResumeAgent { name, pane, .. } if name == "acme-lead" => Some(pane),
+                _ => None,
+            })
+            .expect("lead resumes");
+        assert_eq!(resume, &PaneRef::OfTab("acme-lead".into()));
+        assert!(
+            !kinds(&p).contains(&"agent acme-lead".to_string()),
+            "{:?}",
+            kinds(&p)
+        );
+
+        // New conversations everywhere when the user chose them.
+        e.fresh = true;
+        let p = plan(&c, &HerdrState::default(), &e);
+        assert_eq!(p.verdicts[0].1, Verdict::Create);
+        assert!(kinds(&p).contains(&"agent acme-lead".to_string()));
+        // A host that does not resume agents ignores the records.
+        e.fresh = false;
+        e.resume = false;
+        assert_eq!(
+            plan(&c, &HerdrState::default(), &e).verdicts[0].1,
+            Verdict::Create
+        );
+    }
+
+    #[test]
     fn a_resuming_host_resumes_the_recorded_session() {
         let mut c = basic();
         let mut s = state(&ALL, &ALL[1..4]);
@@ -1478,7 +1592,24 @@ mod tests {
         let Step::ResumeAgent { pane, .. } = &p.steps[1] else {
             panic!("{p:?}")
         };
-        assert_eq!(pane, &s.workspace.as_ref().unwrap().panes[0].id);
+        assert_eq!(
+            pane,
+            &PaneRef::Existing(s.workspace.as_ref().unwrap().panes[0].id.clone())
+        );
+
+        // A new conversation instead, when the user chose one.
+        let fresh = Env {
+            fresh: true,
+            ..e.clone()
+        };
+        let p = plan(&c, &s, &fresh);
+        assert_eq!(p.verdicts[0].1, Verdict::New);
+        assert_eq!(kinds(&p), ["prompt acme-lead", "agent acme-lead"]);
+        let Step::StartAgent { pane, message, .. } = &p.steps[1] else {
+            panic!("{p:?}")
+        };
+        assert!(matches!(pane, PaneRef::Existing(_)), "{pane:?}");
+        assert_eq!(message.as_deref(), c.start_message("acme-lead"));
 
         // Without a recorded session, or with another agent's, only the warning remains.
         s.workspace.as_mut().unwrap().panes[0].session_agent = Some("pi".into());

@@ -489,7 +489,22 @@ fn record_conversation(stdin: &str) {
     else {
         return;
     };
-    let _ = crate::hc::Hc::from_env().set_label(&address, "crew.session", &id);
+    let hc = crate::hc::Hc::from_env();
+    let _ = hc.set_label(&address, "crew.session", &id);
+    // Kept beyond the terminal too, so that `up` resumes it after the tab is gone.
+    let name = hc.get(&address).ok().and_then(|t| {
+        t["labels"]["crew.tab"]
+            .as_str()
+            .filter(|_| t["labels"]["crew.kind"] == "agy")
+            .map(str::to_string)
+    });
+    let root = serde_json::from_str::<Value>(stdin)
+        .ok()
+        .and_then(|v| v.get("cwd")?.as_str().map(std::path::PathBuf::from))
+        .and_then(|cwd| git::main_root(&cwd).ok());
+    if let (Some(name), Some(root)) = (name, root) {
+        let _ = crate::sessions::record(&root, &name, "agy", &id);
+    }
 }
 
 /// An id `up` may type after `agy --conversation`: letters, digits, `-` and `_`.

@@ -353,9 +353,13 @@ CREW_HOST=herdr-core herdr-crew up
 ```
 
 - **What you get.** Each role and the board run in a kept herdr-core terminal. Their labels
-  (`herdr.space`, `herdr.tab`) make the app show them as tabs of one space for the project.
+  (`herdr.space`, `herdr.tab`) make the app (and wooloo) show them as tabs of one space.
   `up` is idempotent, `add`/`close` manage extra instances, and `send` types the framed
   message into the receiver's terminal.
+- **Which space.** A new crew joins the space `up` runs in (the "Crew" dialog uses the
+  focused space), and that space keeps its name. The crew stays in that space: a later `up`,
+  from any space, finds it by its `crew.project` label. Run from no app terminal, or from
+  another project's crew tab, `up` gives the crew a space of its own, named after it.
 - **Detection.** Crew uses herdr-core when it runs inside a herdr-core terminal, unless
   `CREW_HOST=herdr` is set. Herdr TUI plugin actions always use the TUI, and so does a
   Herdr TUI pane opened inside an app terminal.
@@ -370,6 +374,13 @@ CREW_HOST=herdr-core herdr-crew up
   (`claude --resume`, `pi --session-id`, `agy --conversation`, `herdr-crew codex-resume`)
   and restarts the board. A Claude role that died before saving its first message starts a
   new conversation instead.
+- **Resume a previous crew.** Each role's last conversation is also kept in the repository's
+  Git directory (`.git/herdr-crew-sessions.json`, never in `git status`), so it survives
+  closing the space or losing the terminals. When there is a conversation to resume, `up`
+  asks whether to resume them or start new ones (`--resume` or `--new` answer without
+  asking; with no terminal to ask in, such as the dialog, it resumes). A resumed role gets
+  its tab back with its conversation and no `start_message`; one whose conversation cannot be
+  resumed starts a new one there. A role whose configured agent changed starts anew.
 
 The "Crew" dialog in the app does the same without a terminal:
 
@@ -450,13 +461,15 @@ herdr-crew [--root DIR] <command>
        [--no-tui] [--yes] [--dry-run]
                                  configure a crew with the setup wizard
   config                         edit each role's agent, model and effort in a terminal UI
-  up [--agent claude|codex|pi|agy] [--no-attach] [--dry-run]
+  up [--agent claude|codex|pi|agy] [--no-attach] [--dry-run] [--resume|--new]
      [--preset ...] [--topology tabs|tree] [--models ...] [--name NAME]
      [--base REMOTE/BRANCH] [--shared-checkout] [--no-ignore] [--memory json|wiki]
      [--no-tui] [--yes]
                                  start sessions; without a crew.toml, set one up first
                                  (setup options as for init); --agent on an existing
-                                 crew saves a new default agent
+                                 crew saves a new default agent; on herdr-core, with
+                                 a previous crew session, asks whether to resume each
+                                 role's conversation (--resume) or start new ones (--new)
   add <role>                     add an extra instance of a role with extra = true
   close <name>                   close the tab of an extra instance (keeps its worktree)
   send <session>                 send the message on stdin to another crew session
