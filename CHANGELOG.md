@@ -10,6 +10,8 @@ change between minor versions.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-09
+
 ### Added
 
 - herdr-core: `up` can resume a previous crew after its terminals are gone (space closed, core
@@ -27,6 +29,11 @@ change between minor versions.
   in the app and in wooloo. The space keeps its name, and its other tabs stay before the
   crew's. Crew terminals now carry a `crew.project` label, which finds the crew from any
   space; crews made by earlier versions are still found in their own space.
+
+### Security
+
+- Updated `serde_json` to `1.0.157` (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and `serde` to `1.0.230`, replacing yanked `1.0.229`.
 
 ## [0.16.1] - 2026-11-30
 
@@ -540,7 +547,8 @@ herdr workspace from a versioned `.herdr/crew.toml`, with optional Git worktrees
 extra instances, a startup hook that brings a project up from plain `herdr` and repairs
 it on restore, and a terminal status board fed by `.herdr/status.json`.
 
-[Unreleased]: https://github.com/rarce/herdr-crew/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/rarce/herdr-crew/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/rarce/herdr-crew/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/rarce/herdr-crew/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/rarce/herdr-crew/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/rarce/herdr-crew/compare/v0.14.2...v0.15.0
