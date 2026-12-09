@@ -1,6 +1,6 @@
 [package]
 name = "herdr-crew"
-version = "0.16.1"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.89"
 default-run = "herdr-crew"
