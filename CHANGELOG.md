@@ -30,6 +30,11 @@ change between minor versions.
   crew's. Crew terminals now carry a `crew.project` label, which finds the crew from any
   space; crews made by earlier versions are still found in their own space.
 
+### Security
+
+- Updated `serde_json` to `1.0.157` (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and `serde` to `1.0.230`, replacing yanked `1.0.229`.
+
 ## [0.16.1] - 2026-11-30
 
 ### Changed
